@@ -1,0 +1,14 @@
+# Normalize line endings in the repository (LF), checkout per platform
+* text=auto
+
+*.cpp text
+*.h text
+*.ino text
+*.ini text
+*.md text
+*.example text
+*.sh text eol=lf
+
+*.bin binary
+*.png binary
+*.jpg binary
