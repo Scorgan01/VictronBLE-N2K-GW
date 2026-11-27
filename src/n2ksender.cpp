@@ -65,6 +65,18 @@ bool n2kGetTxStats(int idx, N2kTxStats& out)
 static inline double n2kD(float v) { return isnan(v) ? N2kDoubleNA : (double)v; }
 static inline double n2kTempK(float c) { return isnan(c) ? N2kDoubleNA : CToKelvin((double)c); }
 
+static String fmt(float v, int decimals, const char* unit)
+{
+    if (isnan(v)) return "n/a";
+    return String(v, decimals) + " " + unit;
+}
+
+// trace log of a sent message, similar to the BLE record log
+static void traceSent(const tN2kMsg& msg, const String& text)
+{
+    debugOutput("N2k PGN " + String(msg.PGN) + " sent: " + text, LogLevel::Trace);
+}
+
 static bool sendMsg(tN2kMsg& msg)
 {
     if (NMEA2000.SendMsg(msg)) {
@@ -114,7 +126,11 @@ static bool sendChargerStatus(const GwDeviceCfg& cfg, uint8_t state)
     tN2kMsg msg;
     SetN2kPGN127507(msg, cfg.instance, cfg.auxInstance, victronToN2kChargeState(state), N2kCM_Standalone,
         state == VICTRONBLE_STATE_OFF ? N2kOnOff_Off : N2kOnOff_On, N2kOnOff_Unavailable, N2kDoubleNA);
-    return sendMsg(msg);
+    bool ok = sendMsg(msg);
+    if (ok && logLevelActive(LogLevel::Trace))
+        traceSent(msg, "inst " + String(cfg.instance) + ", battery " + String(cfg.auxInstance) + ", "
+                + victronble_state_str(state) + " -> charge state " + String((int)victronToN2kChargeState(state)));
+    return ok;
 }
 
 static bool sendBatteryStatus(unsigned char instance, float voltage, float current, float tempC, unsigned char sid)
@@ -122,7 +138,11 @@ static bool sendBatteryStatus(unsigned char instance, float voltage, float curre
     tN2kMsg msg;
     if (isnan(voltage)) return true; // nothing to report
     SetN2kPGN127508(msg, instance, n2kD(voltage), n2kD(current), n2kTempK(tempC), sid);
-    return sendMsg(msg);
+    bool ok = sendMsg(msg);
+    if (ok && logLevelActive(LogLevel::Trace))
+        traceSent(msg, "inst " + String(instance) + ", " + fmt(voltage, 2, "V") + ", " + fmt(current, 3, "A") + ", temp "
+                + fmt(tempC, 1, "C") + ", SID " + String(sid));
+    return ok;
 }
 
 static bool sendBatteryMonitor(const GwDeviceCfg& cfg, const victronble_battery_monitor_t& b, unsigned char sid)
@@ -136,7 +156,13 @@ static bool sendBatteryMonitor(const GwDeviceCfg& cfg, const victronble_battery_
     double timeRemaining = (b.remaining_minutes == VICTRONBLE_TTG_NA) ? N2kDoubleNA : (double)b.remaining_minutes * 60.0; // seconds
     double capacity = cfg.capacityAh > 0 ? AhToCoulomb((double)cfg.capacityAh) : N2kDoubleNA;
     SetN2kPGN127506(msg, sid, cfg.instance, N2kDCt_Battery, soc, soh, timeRemaining, N2kDoubleNA, capacity);
-    ok &= sendMsg(msg);
+    bool sent = sendMsg(msg);
+    if (sent && logLevelActive(LogLevel::Trace))
+        traceSent(msg, "inst " + String(cfg.instance) + ", SOC " + (soc == N2kUInt8NA ? String("n/a") : String(soc) + " %")
+                + ", SOH " + (soh == N2kUInt8NA ? String("n/a") : String(soh) + " %") + ", TTG "
+                + (b.remaining_minutes == VICTRONBLE_TTG_NA ? String("n/a") : String((long)timeRemaining) + " s")
+                + ", capacity " + fmt(cfg.capacityAh > 0 ? cfg.capacityAh : NAN, 0, "Ah") + ", SID " + String(sid));
+    ok &= sent;
 
     // PGN 127508 - battery status (house battery)
     ok &= sendBatteryStatus(cfg.instance, b.voltage, b.current, b.temperature, sid);
@@ -158,7 +184,11 @@ static bool sendInverter(const GwDeviceCfg& cfg, const victronble_inverter_t& in
         (inv.alarms & 0x08) ? N2kOS_Overload : N2kOS_OK, // overload
         (inv.alarms & 0x01) ? N2kDCVS_Warning : N2kDCVS_OK, // low DC voltage
         N2kRP_NotAvailable);
-    ok &= sendMsg(msg);
+    bool sent = sendMsg(msg);
+    if (sent && logLevelActive(LogLevel::Trace))
+        traceSent(msg, "inst " + String(cfg.instance) + ", mode " + String((int)victronToN2kConvMode(inv.state)) + ", alarms 0x"
+                + String(inv.alarms, HEX) + ", SID " + String(sid));
+    ok &= sent;
     ok &= sendBatteryStatus(cfg.instance, inv.battery_voltage, inv.battery_current, NAN, sid);
     return ok;
 }
@@ -208,13 +238,13 @@ bool n2kSendBatteryConfig(const GwDeviceCfg& cfg)
     SetN2kPGN127513(msg, cfg.instance, (tN2kBatType)cfg.batType, N2kDCES_Unavailable,
         (tN2kBatNomVolt)cfg.nominalVoltage, (tN2kBatChem)cfg.batChemistry, capacity,
         cfg.tempCoefficient, cfg.peukertExponent, cfg.chargeEfficiency);
-    return sendMsg(msg);
-}
-
-static String fmt(float v, int decimals, const char* unit)
-{
-    if (isnan(v)) return "n/a";
-    return String(v, decimals) + " " + unit;
+    bool ok = sendMsg(msg);
+    if (ok && logLevelActive(LogLevel::Trace))
+        traceSent(msg, "inst " + String(cfg.instance) + ", capacity " + fmt(cfg.capacityAh > 0 ? cfg.capacityAh : NAN, 0, "Ah")
+                + ", type " + String(cfg.batType) + ", chemistry " + String(cfg.batChemistry) + ", nominal "
+                + String(configNomVoltToVolts(cfg.nominalVoltage)) + " V, Peukert " + String(cfg.peukertExponent, 2)
+                + ", efficiency " + String(cfg.chargeEfficiency) + " %, temp. coeff. " + String(cfg.tempCoefficient) + " %");
+    return ok;
 }
 
 void n2kLogDeviceData(const GwDeviceCfg& cfg, const VictronDeviceState& st)
