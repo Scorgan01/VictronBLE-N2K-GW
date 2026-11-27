@@ -9,7 +9,7 @@ No pairing is needed. The gateway listens to the encrypted broadcasts that Victr
 ## NMEA 2000 output
 
 | Victron device | PGNs sent | Data |
-|---|---|---|
+|:---|:---|:---|
 | Battery monitor (SmartShunt, BMV) | 127508 Battery Status | voltage, current, temperature (if the aux input is a temperature sensor) |
 | | 127506 DC Detailed Status | state of charge, state of health (configured), time remaining, capacity (configured) |
 | | 127508 (aux instance) | starter battery voltage, if the aux input is set to "starter battery" |
@@ -25,8 +25,8 @@ No pairing is needed. The gateway listens to the encrypted broadcasts that Victr
 
 ## Hardware
 
-The code has been designed and tested on M5Stack Atom Lite (ESP32-PICO-D4, 4 MB flash) + M5Stack CAN Unit (CA-IS3050G).
-Atom GIIO pins: **CAN TX = G22, CAN RX = G19**. To use other pins, change `ESP32_CAN_TX_PIN` and `ESP32_CAN_RX_PIN` in `platformio.ini`.
+The code has been designed for and tested on M5Stack Atom Lite (ESP32-PICO-D4, 4 MB flash) + M5Stack CAN Unit (CA-IS3050G).
+Atom GPIO pins: **CAN TX = G22, CAN RX = G19**. To use other pins, change `ESP32_CAN_TX_PIN` and `ESP32_CAN_RX_PIN` in `platformio.ini`.
 
 ## Getting started
 
@@ -51,7 +51,7 @@ Atom GIIO pins: **CAN TX = G22, CAN RX = G19**. To use other pins, change `ESP32
 After power-up the gateway opens a WiFi access point for **5 minutes**. **Hold the button for 2 s** to reopen it, or to extend it while it is running. Connect to the access point, then open `http://victrongw.local` (or `http://192.168.21.1`). Every page asks for the web login from `WiFiSecrets.h`.
 
 | Page | Purpose |
-|---|---|
+|:---|:---|
 | `/` | status of every device: type, signal strength, data age, current values |
 | `/config` | devices (name, MAC, key, N2k instances), battery parameters, send interval. Also lists Victron devices nearby that aren't configured yet, with their MAC addresses. |
 | `/log` | live debug log |
@@ -66,7 +66,7 @@ Saving the configuration stores it in flash memory (NVS) and restarts the gatewa
 ### Status LED
 
 | Color | Meaning |
-|---|---|
+|:---|:---|
 | green | all configured devices deliver data |
 | yellow | some devices deliver data |
 | red | no device delivers data, or none is configured |
@@ -82,7 +82,7 @@ Saving the configuration stores it in flash memory (NVS) and restarts the gatewa
 ## Libraries
 
 | Library |
-|---|
+|:---|
 | [NMEA2000](https://github.com/ttlappalainen/NMEA2000) and [NMEA2000_esp32](https://github.com/ttlappalainen/NMEA2000_esp32), Timo Lappalainen |
 | [victronble](https://gitea.sh3d.com.au/Sh3d/VictronBLE) 0.7.2, Scott Penrose |
 | [ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer), [AsyncTCP](https://github.com/ESP32Async/AsyncTCP) |
@@ -98,4 +98,5 @@ This project is not affiliated with or supported by Victron Energy.
 ## License
 
 Copyright (C) 2026
+
 This program is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE).
