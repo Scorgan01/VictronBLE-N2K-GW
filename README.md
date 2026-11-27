@@ -81,12 +81,10 @@ Saving the configuration stores it in flash memory (NVS) and restarts the gatewa
 
 ## Libraries
 
-| Library |
-|:---|
-| [NMEA2000](https://github.com/ttlappalainen/NMEA2000) and [NMEA2000_esp32](https://github.com/ttlappalainen/NMEA2000_esp32), Timo Lappalainen |
-| [victronble](https://gitea.sh3d.com.au/Sh3d/VictronBLE) 0.7.2, Scott Penrose |
-| [ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer), [AsyncTCP](https://github.com/ESP32Async/AsyncTCP) |
-| Arduino-ESP32 core 2.0.17 (espressif32 platform 6.13.0), ESP32 BLE Arduino |
+- [NMEA2000](https://github.com/ttlappalainen/NMEA2000) and [NMEA2000_esp32](https://github.com/ttlappalainen/NMEA2000_esp32), Timo Lappalainen |
+- [victronble](https://gitea.sh3d.com.au/Sh3d/VictronBLE) 0.7.2, Scott Penrose |
+- [ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer), [AsyncTCP](https://github.com/ESP32Async/AsyncTCP) |
+- Arduino-ESP32 core 2.0.17 (espressif32 platform 6.13.0), ESP32 BLE Arduino |
 
 ## Credits
 
