@@ -27,16 +27,29 @@ void setLogLevel(LogLevel logLevel)
     activeLogLevel = logLevel;
 }
 
+// Checks if any client is connected to /log web page
+static bool webLogClients()
+{
+    return myLogWebSocket.count() > 0;
+}
+
 bool logLevelActive(LogLevel logLevel)
 {
-    return logLevel <= activeLogLevel;
+    if (logLevel > activeLogLevel) return false;
+#ifdef DEBUG
+    return true; // Serial output
+#else
+    return webLogClients(); // release: web log is the only output
+#endif
 }
 
 void debugOutput(String text, LogLevel logLevel)
 {
-    if (logLevel > activeLogLevel || !Serial) return; // build the message only, if it is written
+    if (!logLevelActive(logLevel)) return; // does message meets log level?
 
     String logMessage = String("[") + logLevelName(logLevel) + "] " + text;
+#ifdef DEBUG
     Serial.println(logMessage);
-    myLogWebSocket.textAll(logMessage);
+#endif
+    if (webLogClients()) myLogWebSocket.textAll(logMessage);
 }

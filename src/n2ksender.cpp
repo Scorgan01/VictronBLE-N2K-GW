@@ -249,6 +249,7 @@ bool n2kSendBatteryConfig(const GwDeviceCfg& cfg)
 
 void n2kLogDeviceData(const GwDeviceCfg& cfg, const VictronDeviceState& st)
 {
+    if (!logLevelActive(LogLevel::Trace)) return; // all messages below are Trace: don't build the texts
     const victronble_record_t& r = st.rec;
     String head = String(cfg.name) + " (" + victronble_device_type_str(r.type) + ", RSSI " + String(st.rssi) + " dBm): ";
 
