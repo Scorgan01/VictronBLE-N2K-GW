@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Ulrich Meine
 // Gateway configuration: Victron devices + battery parameters + N2k settings
 // Stored in ESP32 NVS, editable via web page /config, defaults from VictronSecrets.h
 

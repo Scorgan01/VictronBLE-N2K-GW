@@ -49,7 +49,7 @@
 #include "webconfig.h" // status and configuration web pages
 
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "1.0.0"
 #endif
 
 // M5 Atom Lite GPIO settings (CAN pins: see build_flags in platformio.ini)
@@ -67,19 +67,20 @@
 
 int NodeAddress; // To store last N2k device node address
 Preferences preferences; // Nonvolatile storage on ESP32 - to store LastDeviceAddress
-tN2kSyncScheduler DCBatStatusScheduler(false, 1000, 500); // scheduler for N2k measured values; period from config
+tN2kSyncScheduler DeviceScheduler[GW_MAX_DEVICES]; // one per device, staggered over the send period (set in setup)
 tN2kSyncScheduler BatConfScheduler(false, N2K_BATCONF_PERIOD, 700); // scheduler for static battery configuration
 
 unsigned long startTime, loopTime, timeout; // timer variables for timeout of OTA WiFi AP
 bool OtaWifiAPUP; // Indicator for running OTA WiFi access point
 bool deviceFresh[GW_MAX_DEVICES]; // device delivered data within stale timeout (for change logging)
 uint32_t lastLoggedRx[GW_MAX_DEVICES]; // rxCount of last logged record per device
-unsigned char n2kSID = 0; // sequence ID, groups the PGNs of one send cycle
+unsigned char n2kSID[GW_MAX_DEVICES]; // sequence ID per device, groups the PGNs of one send cycle
 
 void OnN2kOpen();
 void CheckN2kSourceAddressChange();
-void SendN2kDeviceData();
-void SendN2kBatteryConfig();
+bool HandleN2kISORequest(unsigned long RequestedPGN, unsigned char Requester, int DeviceIndex);
+void SendN2kDeviceData(int i);
+bool SendN2kBatteryConfig();
 bool StartWifiAP();
 void CheckWifiAPTimeout();
 void CheckButton();
@@ -128,13 +129,14 @@ void setup()
         debugOutput("Setup: Error starting Victron BLE scanner.", LogLevel::Fatal);
     }
 
-    // Setup WiFi access point with SSID and password
-    OtaWifiAPUP = false;
     // WebSocket event for message logging
     myLogWebSocket.onEvent(onWsEvent);
     myWebServer.addHandler(&myLogWebSocket);
     otaDefineOTAWebSite();
     webDefineConfigPages();
+
+    // Setup WiFi access point
+    OtaWifiAPUP = false;
     StartWifiAP();
 
     // Device serial number: factory-programmed base MAC address in eFuse of the Atom Lite
@@ -154,7 +156,7 @@ void setup()
         101, // Manufacturer's product code
         "Victron BLE GW", // Manufacturer's Model ID
         FW_VERSION, // Manufacturer's Software version code
-        "2.0.0", // Manufacturer's Model version
+        "1.0.0", // Manufacturer's Model version
         N2K_LOAD_LEVEL, // Device power load on N2k bus
         0xffff, // N2k version - unset
         0xff // certification level - unset
@@ -179,9 +181,13 @@ void setup()
     NMEA2000.ExtendTransmitMessages(N2kTransmitMessages);
     NMEA2000.SetN2kCANSendFrameBufSize(80); // several devices x several PGNs per send cycle; fast packets need multiple frames
     NMEA2000.SetOnOpen(OnN2kOpen);
+    NMEA2000.SetISORqstHandler(HandleN2kISORequest); // answer requests for PGN 127513
 
-    DCBatStatusScheduler.SetPeriod(gwConfig.n2kIntervalMs);
-    DCBatStatusScheduler.Disable(); // started in OnN2kOpen()
+    // spread the devices evenly over the send period: avoids one long frame burst per cycle
+    for (i = 0; i < GW_MAX_DEVICES; i++) {
+        DeviceScheduler[i].SetPeriodAndOffset(gwConfig.n2kIntervalMs, 500 + (uint32_t)i * gwConfig.n2kIntervalMs / GW_MAX_DEVICES);
+        DeviceScheduler[i].Disable(); // started in OnN2kOpen()
+    }
 
     debugOutput("Setup: N2k node address = " + String(NodeAddress), LogLevel::Info);
     if (NMEA2000.Open()) {
@@ -207,9 +213,11 @@ void loop()
         LogBLEActivity();
     }
 
-    if (DCBatStatusScheduler.IsTime()) {
-        SendN2kDeviceData();
-        DCBatStatusScheduler.UpdateNextTime();
+    for (int i = 0; i < GW_MAX_DEVICES; i++) {
+        if (DeviceScheduler[i].IsTime()) {
+            SendN2kDeviceData(i);
+            DeviceScheduler[i].UpdateNextTime();
+        }
     }
     if (BatConfScheduler.IsTime()) {
         SendN2kBatteryConfig();
@@ -227,46 +235,55 @@ void loop()
     delay(LOOP_DELAY_MS);
 }
 
-// Send N2k messages for all enabled devices with fresh BLE data
-void SendN2kDeviceData()
+// Send N2k messages for device i, if enabled and with fresh BLE data (called in its own time slot)
+void SendN2kDeviceData(int i)
+{
+    const GwDeviceCfg& d = gwConfig.dev[i];
+    VictronDeviceState st;
+    if (!d.enabled || !victronGetState(i, st) || !st.valid) return;
+
+    // age after the snapshot: the BLE task may update lastUpdate at any time (signed -> no wrap-around)
+    int32_t age = (int32_t)(millis() - st.lastUpdate);
+    bool fresh = age < (int32_t)gwConfig.staleTimeoutS * 1000;
+    if (fresh != deviceFresh[i]) {
+        deviceFresh[i] = fresh;
+        if (fresh) {
+            debugOutput(String(d.name) + ": receiving data (" + victronble_device_type_str(st.rec.type) + ")", LogLevel::Info);
+        } else {
+            debugOutput(String(d.name) + ": no BLE data for " + String(gwConfig.staleTimeoutS) + " s - N2k output stopped", LogLevel::Warn);
+        }
+    }
+    if (!fresh) return;
+
+    n2kSendDeviceData(d, st, n2kSID[i]);
+    debugOutput("Sent next N2k message set.", LogLevel::Debug);
+    n2kSID[i] = (n2kSID[i] + 1) % 253; // 253..255 are reserved
+}
+
+// Send static battery configuration (PGN 127513) for battery monitors with fresh data; false, if none
+bool SendN2kBatteryConfig()
 {
     bool sent = false;
 
     for (int i = 0; i < GW_MAX_DEVICES; i++) {
-        const GwDeviceCfg& d = gwConfig.dev[i];
-        VictronDeviceState st;
-        if (!d.enabled || !victronGetState(i, st) || !st.valid) continue;
-
-        // age after the snapshot: the BLE task may update lastUpdate at any time (signed -> no wrap-around)
-        int32_t age = (int32_t)(millis() - st.lastUpdate);
-        bool fresh = age < (int32_t)gwConfig.staleTimeoutS * 1000;
-        if (fresh != deviceFresh[i]) {
-            deviceFresh[i] = fresh;
-            if (fresh) {
-                debugOutput(String(d.name) + ": receiving data (" + victronble_device_type_str(st.rec.type) + ")", LogLevel::Info);
-            } else {
-                debugOutput(String(d.name) + ": no BLE data for " + String(gwConfig.staleTimeoutS) + " s - N2k output stopped", LogLevel::Warn);
-            }
-        }
-        if (!fresh) continue;
-
-        n2kSendDeviceData(d, st, n2kSID);
-        sent = true;
-    }
-    if (sent) {
-        debugOutput("Sent next N2k message set.", LogLevel::Debug);
-        n2kSID = (n2kSID + 1) % 253;
-    }
-}
-
-// Send static battery configuration (PGN 127513) for battery monitors with fresh data
-void SendN2kBatteryConfig()
-{
-    for (int i = 0; i < GW_MAX_DEVICES; i++) {
         VictronDeviceState st;
         if (!deviceFresh[i] || !victronGetState(i, st)) continue;
-        if (st.rec.type == VICTRONBLE_DEV_BATTERY_MONITOR) n2kSendBatteryConfig(gwConfig.dev[i]);
+        if (st.rec.type == VICTRONBLE_DEV_BATTERY_MONITOR) {
+            n2kSendBatteryConfig(gwConfig.dev[i]);
+            sent = true;
+        }
     }
+    return sent;
+}
+
+// Call back for ISO requests of PGNs the library does not handle itself. See NMEA2000.SetISORqstHandler() in setup()
+// true = handled; false -> the library answers an addressed request with NAK
+bool HandleN2kISORequest(unsigned long RequestedPGN, unsigned char Requester, int DeviceIndex)
+{
+    (void)Requester; // answer is broadcast, like the periodic message
+    (void)DeviceIndex;
+    if (RequestedPGN == 127513L) return SendN2kBatteryConfig();
+    return false;
 }
 
 // Log newly decoded records, unknown Victron devices and BLE statistics
@@ -323,9 +340,11 @@ bool StartWifiAP()
     case 2:
         debugOutput("Error setting up mDNS responder.", LogLevel::Error);
     }
+
     myWebServer.begin();
     OtaWifiAPUP = true;
     victronScanSetWifiActive(true);
+
     // set timeout and start time for OTA update time limit
     timeout = WIFI_AP_TIMEOUT; // time limit for WiFi AP shutdown in seconds
     startTime = millis();
@@ -335,6 +354,7 @@ bool StartWifiAP()
 void CheckWifiAPTimeout()
 {
     if (!OtaWifiAPUP) return;
+
     loopTime = (millis() - startTime) / 1000;
     if (loopTime > timeout && WiFi.softAPgetStationNum() == 0) {
         // stop OTA Wifi access point 5 minutes after start, if no client is connected anymore; we don't want to run the AP forever
@@ -375,7 +395,9 @@ void UpdateStatusLed()
 {
     static uint32_t lastUpdate = 0;
     static bool blinkPhase = false;
+
     if (millis() - lastUpdate < 500) return;
+
     lastUpdate = millis();
     blinkPhase = !blinkPhase;
 
@@ -383,6 +405,7 @@ void UpdateStatusLed()
         neopixelWrite(LED_PIN, 0, 0, 20);
         return;
     }
+
     int enabled = 0, fresh = 0;
     for (int i = 0; i < GW_MAX_DEVICES; i++) {
         if (!gwConfig.dev[i].enabled) continue;
@@ -402,7 +425,7 @@ void UpdateStatusLed()
 void OnN2kOpen()
 {
     // Start schedulers now.
-    DCBatStatusScheduler.UpdateNextTime();
+    for (int i = 0; i < GW_MAX_DEVICES; i++) DeviceScheduler[i].UpdateNextTime();
     BatConfScheduler.UpdateNextTime();
 }
 

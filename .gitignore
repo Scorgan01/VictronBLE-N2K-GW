@@ -10,6 +10,7 @@ legacy/
 
 # --- PlatformIO build output and downloaded libraries ---
 .pio
+firmware/
 *.bin
 *.elf
 *.map

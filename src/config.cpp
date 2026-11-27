@@ -1,7 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Ulrich Meine
 // Gateway configuration: Victron devices + battery parameters + N2k settings
-// Scorgan - Ulrich Meine
 
 #include "config.h"
 #include <Preferences.h>
@@ -31,7 +28,7 @@ void configSetDefaults(GwConfig& cfg)
 {
     memset(&cfg, 0, sizeof(cfg));
     cfg.version = GW_CONFIG_VERSION;
-    cfg.n2kIntervalMs = 1000; // Victron devices advertise about once per second
+    cfg.n2kIntervalMs = 1500; // N2K standard interval; Victron devices advertise about once per second
     cfg.staleTimeoutS = 10;
 
     for (int i = 0; i < GW_MAX_DEVICES; i++) {

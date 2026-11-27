@@ -10,20 +10,44 @@
 #include <math.h>
 
 #include "config.h"
+#include "n2ksender.h"
 #include "otaupdate.h"
 #include "victronscan.h"
 
+// common head and style of all pages; headlines keep fixed sizes, text 16 px
 static const char PAGE_HEAD[] PROGMEM = "<!DOCTYPE html><html><head><meta charset='utf-8'>"
                                         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                                        "<style>body{font-family:sans-serif;font-size:14px;margin:16px;color:#222}"
-                                        "table{border-collapse:collapse;margin-bottom:16px}td,th{border:1px solid #ccc;padding:4px 6px;text-align:left}"
-                                        "th{background:#eee}input,select{font-size:14px;max-width:100%}input.n{width:70px}input.t{width:150px}"
-                                        "fieldset{margin-bottom:12px;border:1px solid #aaa}legend{font-weight:bold}"
-                                        ".ok{color:#080}.bad{color:#c00}nav a{margin-right:12px}</style>";
+                                        "<style>body{font-family:sans-serif;font-size:16px;margin:16px;color:#222;background:#fff}"
+                                        "h1{font-size:28px;margin:8px 0 14px}h2{font-size:21px;margin:22px 0 10px}"
+                                        "table{border-collapse:collapse;margin-bottom:16px}td,th{border:1px solid #ccc;padding:5px 8px;text-align:left}"
+                                        "th{background:#eee}table.kv th{font-weight:normal;background:#f6f6f6}"
+                                        "input,select{font-size:16px;max-width:100%}input.n{width:80px}input.t{width:190px}input.k{width:340px}"
+                                        "input[type=submit]{padding:6px 18px}small{font-size:14px;color:#555}"
+                                        "fieldset{margin-bottom:14px;border:1px solid #aaa;border-radius:4px;padding:10px 14px;max-width:860px;box-sizing:border-box}"
+                                        "fieldset.dev{background:#f0f0f0}legend{font-weight:bold;padding:0 4px}"
+                                        ".g{display:grid;grid-template-columns:150px 250px 240px auto;gap:10px 14px;align-items:center}"
+                                        ".g .w{grid-column:2/-1}.g .r{grid-column:1/-1}.bat{display:contents}.bat.off{display:none}"
+                                        "@media(max-width:640px){.g{grid-template-columns:max-content 1fr}.g .w{grid-column:2}}"
+                                        ".ok{color:#080}.bad{color:#c00}"
+                                        "nav{margin:0 0 18px}nav a{display:inline-block;padding:6px 14px;margin:0 6px 6px 0;"
+                                        "border:1px solid #888;border-radius:5px;background:#f4f4f4;color:#036;text-decoration:none}"
+                                        "nav a:hover{background:#e0e8f0}nav a.act{background:#036;border-color:#036;color:#fff}"
+                                        "#log{height:70vh;overflow:auto;border:1px solid #ccc;padding:6px;font:12px monospace;white-space:pre-wrap}"
+                                        ".bar{max-width:420px;background:#e0e0e0;border-radius:6px;margin:12px 0}"
+                                        "#prg{width:0%;background:#2196F3;color:#fff;text-align:center;border-radius:6px;padding:2px 0}"
+                                        "</style>";
 
-static void printNav(AsyncResponseStream* r)
+void webBeginPage(Print* r, const char* title, WebPage active, const char* extraHead)
 {
-    r->print("<nav><a href='/'>Status</a><a href='/config'>Configuration</a><a href='/log'>Log</a><a href='/update'>Firmware update</a></nav>");
+    static const char* const items[][2] = {
+        { "/", "Status" }, { "/config", "Configuration" }, { "/log", "Log" }, { "/update", "Firmware update" }
+    };
+
+    r->print(FPSTR(PAGE_HEAD));
+    r->printf("%s<title>VictronGW %s</title></head><body><h1>VictronGW %s</h1><nav>", extraHead, title, title);
+    for (int i = 0; i < 4; i++)
+        r->printf("<a href='%s'%s>%s</a>", items[i][0], i == (int)active ? " class='act'" : "", items[i][1]);
+    r->print("</nav>");
 }
 
 // minimal HTML escaping for user supplied strings
@@ -85,55 +109,116 @@ static String recordSummary(const victronble_record_t& r)
     }
 }
 
-// ---------------------------------------------------------------- status page
-static void handleStatus(AsyncWebServerRequest* request)
+// ---------------------------------------------------------------- chunked page output
+// Print target collecting one page part in a String
+class StringPrint : public Print {
+public:
+    String s;
+    size_t write(uint8_t c) override { return s.concat((char)c) ? 1 : 0; }
+    size_t write(const uint8_t* buf, size_t len) override { return s.concat((const char*)buf, len) ? len : 0; }
+};
+
+// Send a page in parts as chunked response: only one part is held in RAM at a time.
+// A stream response would buffer the whole page and grow its buffer with every write
+// (new block + copy) -> out of memory for the config page (~30 kB) with BLE and WiFi running.
+// printPart(r, part) writes part number 'part' and returns true, if more parts follow.
+// It runs later in the async_tcp task, when the client is ready for more data.
+static void sendChunked(AsyncWebServerRequest* request, bool (*printPart)(Print* r, int part))
 {
-    if (!webCheckAuth(request)) return;
+    struct State {
+        StringPrint buf;
+        size_t pos = 0;
+        int part = 0;
+        bool last = false;
+    };
+    std::shared_ptr<State> st = std::make_shared<State>();
 
-    AsyncResponseStream* r = request->beginResponseStream("text/html");
-    r->print(FPSTR(PAGE_HEAD));
-    r->print("<meta http-equiv='refresh' content='5'><title>VictronGW Status</title></head><body><h1>VictronGW Status</h1>");
-    printNav(r);
-    r->printf("<p>Firmware %s, uptime %lu s, free heap %u bytes</p>", FW_VERSION, (unsigned long)(millis() / 1000),
-        (unsigned)ESP.getFreeHeap());
+    request->send(request->beginChunkedResponse("text/html", [st, printPart](uint8_t* out, size_t maxLen, size_t index) -> size_t {
+        (void)index;
+        while (st->pos >= st->buf.s.length()) { // current part completely sent -> next part
+            if (st->last) return 0; // end of response
+            st->buf.s = "";
+            st->pos = 0;
+            st->last = !printPart(&st->buf, st->part++);
+        }
+        size_t n = std::min(maxLen, (size_t)(st->buf.s.length() - st->pos));
+        memcpy(out, st->buf.s.c_str() + st->pos, n);
+        st->pos += n;
+        return n;
+    }));
+}
 
-    r->print("<h2>Configured devices</h2><table><tr><th>#</th><th>Name</th><th>MAC</th><th>Type</th><th>N2k inst.</th>"
-             "<th>RSSI</th><th>Age</th><th>Records</th><th>Key errors</th><th>Values</th></tr>");
-    for (int i = 0; i < GW_MAX_DEVICES; i++) {
+// ---------------------------------------------------------------- status page
+// status page parts: 0 = head; 1..GW_MAX_DEVICES = one device row (empty, if disabled); then gateway table
+static bool printStatusPart(Print* r, int part)
+{
+    if (part == 0) {
+        webBeginPage(r, "Status", WebPage::Status, "<meta http-equiv='refresh' content='5'>");
+        r->print("<h2>Configured devices</h2><table><tr><th>#</th><th>Name</th><th>MAC</th><th>Type</th><th>N2k inst.</th>"
+                 "<th>RSSI</th><th>Age</th><th>Records</th><th>Key errors</th><th>Values</th></tr>");
+        return true;
+    }
+    if (part <= GW_MAX_DEVICES) {
+        int i = part - 1;
         const GwDeviceCfg& d = gwConfig.dev[i];
-        if (!d.enabled) continue;
+        if (!d.enabled) return true;
         VictronDeviceState st;
         bool active = victronGetState(i, st);
         r->printf("<tr><td>%d</td><td>%s</td><td>%s</td>", i + 1, esc(d.name).c_str(), macPretty(d.mac).c_str());
         if (!active) {
             r->print("<td colspan='7' class='bad'>inactive - check MAC/key</td></tr>");
-            continue;
+            return true;
         }
         if (!st.valid) {
             r->printf("<td>-</td><td>%u</td><td>%s</td><td colspan='2' class='bad'>no data yet</td><td>%lu</td><td>%s</td></tr>",
                 d.instance, st.rxCount || st.keyErrors ? (String(st.rssi) + " dBm").c_str() : "-",
                 (unsigned long)st.keyErrors, st.lastError ? victronble_strerror((victronble_err_t)st.lastError) : "");
-            continue;
+            return true;
         }
         int32_t ageMs = (int32_t)(millis() - st.lastUpdate); // after snapshot, signed: no wrap-around
         uint32_t age = ageMs > 0 ? ageMs / 1000 : 0;
         r->printf("<td>%s</td><td>%u</td><td>%d dBm</td><td class='%s'>%lu s</td><td>%lu</td><td>%lu</td><td>%s</td></tr>",
             victronble_device_type_str(st.rec.type), d.instance, st.rssi, age > gwConfig.staleTimeoutS ? "bad" : "ok",
             (unsigned long)age, (unsigned long)st.rxCount, (unsigned long)st.keyErrors, recordSummary(st.rec).c_str());
+        return true;
     }
     r->print("</table>");
 
     VictronScanStats s;
     victronGetStats(s);
-    r->printf("<p>BLE adverts: %lu, Victron adverts: %lu, decoded: %lu, duplicates: %lu, errors: %lu</p>",
-        (unsigned long)s.adverts, (unsigned long)s.victronAdverts, (unsigned long)s.decoded,
-        (unsigned long)s.duplicates, (unsigned long)s.errors);
-    r->print("</body></html>");
-    request->send(r);
+    uint32_t up = millis() / 1000;
+    r->print("<h2>Gateway</h2><table class='kv'>");
+    r->printf("<tr><th>Firmware</th><td>%s</td></tr>", FW_VERSION);
+    r->printf("<tr><th>Uptime</th><td>%lu d %02lu:%02lu:%02lu</td></tr>", (unsigned long)(up / 86400),
+        (unsigned long)(up / 3600 % 24), (unsigned long)(up / 60 % 60), (unsigned long)(up % 60));
+    r->printf("<tr><th>Free heap</th><td>%u bytes (largest block %u)</td></tr>", (unsigned)ESP.getFreeHeap(),
+        (unsigned)ESP.getMaxAllocHeap());
+    r->printf("<tr><th>BLE adverts (all)</th><td>%lu</td></tr>", (unsigned long)s.adverts);
+    r->printf("<tr><th>Victron adverts</th><td>%lu</td></tr>", (unsigned long)s.victronAdverts);
+    r->printf("<tr><th>Decoded records</th><td>%lu</td></tr>", (unsigned long)s.decoded);
+    r->printf("<tr><th>Duplicates (same nonce)</th><td>%lu</td></tr>", (unsigned long)s.duplicates);
+    r->printf("<tr><th>Decode errors</th><td>%lu</td></tr>", (unsigned long)s.errors);
+    r->printf("<tr><th>BLE scan restarts</th><td>%lu</td></tr>", (unsigned long)s.scanRestarts);
+    r->print("</table>");
+
+    r->print("<h2>NMEA2000 messages</h2><table><tr><th>PGN</th><th>Message</th><th>Sent</th><th>Failed</th></tr>");
+    N2kTxStats t;
+    for (int i = 0; n2kGetTxStats(i, t); i++) {
+        r->printf("<tr><td>%lu</td><td>%s</td><td>%lu</td><td%s>%lu</td></tr>", t.pgn, t.name, (unsigned long)t.sent,
+            t.failed ? " class='bad'" : "", (unsigned long)t.failed);
+    }
+    r->print("</table></body></html>");
+    return false;
+}
+
+static void handleStatus(AsyncWebServerRequest* request)
+{
+    if (!webCheckAuth(request)) return;
+    sendChunked(request, printStatusPart);
 }
 
 // ---------------------------------------------------------------- config page
-static void printSelect(AsyncResponseStream* r, const char* name, uint8_t value, const char* const* labels, int count)
+static void printSelect(Print* r, const char* name, uint8_t value, const char* const* labels, int count)
 {
     r->printf("<select name='%s'>", name);
     for (int i = 0; i < count; i++)
@@ -141,18 +226,67 @@ static void printSelect(AsyncResponseStream* r, const char* name, uint8_t value,
     r->print("</select>");
 }
 
-static void handleConfigGet(AsyncWebServerRequest* request)
+static const char* const batTypes[] = { "Flooded", "GEL", "AGM" };
+static const char* const batChem[] = { "Lead acid", "Li-Ion / LiFePO4", "NiCad", "ZnO", "NiMH" };
+static const char* const nomVolt[] = { "6 V", "12 V", "24 V", "32 V", "62 V", "42 V", "48 V" };
+
+// config page parts: 0 = head, nearby devices, NMEA2000; 1..GW_MAX_DEVICES = device boxes; then form end
+static bool printConfigPart(Print* r, int part)
 {
-    static const char* const batTypes[] = { "Flooded", "GEL", "AGM" };
-    static const char* const batChem[] = { "Lead acid", "Li-Ion / LiFePO4", "NiCad", "ZnO", "NiMH" };
-    static const char* const nomVolt[] = { "6 V", "12 V", "24 V", "32 V", "62 V", "42 V", "48 V" };
+    if (part >= 1 && part <= GW_MAX_DEVICES) {
+        int i = part - 1;
+        const GwDeviceCfg& d = gwConfig.dev[i];
+        char n[16];
+        // record type is sent unencrypted -> known after the first advert, even with a wrong key
+        VictronDeviceState st;
+        uint8_t type = victronGetState(i, st) ? st.recordType : VICTRONBLE_DEV_UNKNOWN;
+        bool battery = type == VICTRONBLE_DEV_UNKNOWN || type == VICTRONBLE_DEV_BATTERY_MONITOR;
+        r->printf("<fieldset class='dev'><legend>Device %d%s%s</legend><div class='g'>", i + 1,
+            type != VICTRONBLE_DEV_UNKNOWN ? " &ndash; " : "",
+            type != VICTRONBLE_DEV_UNKNOWN ? victronble_device_type_str((victronble_device_type_t)type) : "");
+        r->printf("<label>Enabled</label><div class='w'><input type='checkbox' name='d%d_en' value='1'%s></div>", i,
+            d.enabled ? " checked" : "");
+        r->printf("<label>Name</label><div><input class='t' name='d%d_name' maxlength='%d' value='%s'></div>", i,
+            GW_NAME_LEN - 1, esc(d.name).c_str());
+        r->printf("<label>MAC</label><div><input class='t' name='d%d_mac' value='%s' placeholder='AA:BB:CC:DD:EE:FF'></div>", i,
+            macPretty(d.mac).c_str());
+        r->printf("<label>Key</label><div class='w'><input class='k' name='d%d_key' maxlength='32' placeholder='%s'></div>", i,
+            d.key[0] ? "(stored - leave empty to keep)" : "32 hex characters");
+        r->printf("<label>N2k instance</label><div><input class='n' name='d%d_inst' value='%u'></div>", i, d.instance);
+        r->printf("<label>Aux / charged battery instance</label><div><input class='n' name='d%d_aux' value='%u'></div>", i,
+            d.auxInstance);
+        r->print("<small class='r'>Battery monitor: instance = house battery, aux = starter battery. "
+                 "Chargers/inverters: instance = device, aux = battery being charged.</small>");
+        // hidden fields are still submitted -> stored values are kept
+        r->printf("<div class='bat%s'>", battery ? "" : " off");
+        r->printf("<b class='r'>Battery (battery monitors only)%s</b>",
+            type == VICTRONBLE_DEV_UNKNOWN ? " <small>- shown until the device type is detected</small>" : "");
+        r->printf("<label>Capacity</label><div><input class='n' name='d%d_cap' value='%.0f'> Ah</div>", i, d.capacityAh);
+        r->printf("<label>SOH</label><div><input class='n' name='d%d_soh' value='%u'> %%</div>", i, d.stateOfHealth);
+        r->print("<label>Nominal voltage</label><div>");
+        snprintf(n, sizeof(n), "d%d_nv", i);
+        printSelect(r, n, d.nominalVoltage, nomVolt, 7);
+        r->print("</div><label>Type</label><div>");
+        snprintf(n, sizeof(n), "d%d_bt", i);
+        printSelect(r, n, d.batType, batTypes, 3);
+        r->print("</div><label>Chemistry</label><div>");
+        snprintf(n, sizeof(n), "d%d_ch", i);
+        printSelect(r, n, d.batChemistry, batChem, 5);
+        r->print("</div>");
+        r->printf("<label>Peukert</label><div><input class='n' name='d%d_pk' value='%.2f'></div>", i, d.peukertExponent);
+        r->printf("<label>Charge efficiency</label><div><input class='n' name='d%d_ce' value='%d'> %%</div>", i,
+            d.chargeEfficiency);
+        r->printf("<label>Temp. coefficient</label><div><input class='n' name='d%d_tc' value='%d'> %%</div>", i,
+            d.tempCoefficient);
+        r->print("</div></div></fieldset>"); // .bat, .g
+        return true;
+    }
+    if (part > GW_MAX_DEVICES) {
+        r->print("<input type='submit' value='Save and restart'></form></body></html>");
+        return false;
+    }
 
-    if (!webCheckAuth(request)) return;
-
-    AsyncResponseStream* r = request->beginResponseStream("text/html");
-    r->print(FPSTR(PAGE_HEAD));
-    r->print("<title>VictronGW Configuration</title></head><body><h1>VictronGW Configuration</h1>");
-    printNav(r);
+    webBeginPage(r, "Configuration", WebPage::Config);
 
     // Victron devices heard, but not configured
     r->print("<h2>Victron devices nearby (not configured)</h2>");
@@ -171,43 +305,20 @@ static void handleConfigGet(AsyncWebServerRequest* request)
     r->print(any ? "</table>" : "<p>none (devices need &quot;Instant readout via Bluetooth&quot; enabled in VictronConnect)</p>");
 
     r->print("<form method='POST' action='/config'>");
-    r->printf("<fieldset><legend>NMEA2000</legend>Send interval <input class='n' name='n2k_int' value='%u'> ms &nbsp; "
-              "Stop sending after <input class='n' name='stale' value='%u'> s without BLE data</fieldset>",
+    // fields in a grid of label / input pairs (2 pairs per row, 1 on small screens) -> aligned inputs
+    r->printf("<fieldset><legend>NMEA2000</legend><div class='g'>"
+              "<label>Send interval</label><div><input class='n' name='n2k_int' value='%u'> ms</div>"
+              "<label>Stop sending after</label><div><input class='n' name='stale' value='%u'> s without BLE data</div>"
+              "</div></fieldset>",
         gwConfig.n2kIntervalMs, gwConfig.staleTimeoutS);
 
-    for (int i = 0; i < GW_MAX_DEVICES; i++) {
-        const GwDeviceCfg& d = gwConfig.dev[i];
-        char n[16];
-        r->printf("<fieldset><legend>Device %d</legend>", i + 1);
-        r->printf("<label><input type='checkbox' name='d%d_en' value='1'%s> enabled</label><br>", i, d.enabled ? " checked" : "");
-        r->printf("Name <input class='t' name='d%d_name' maxlength='%d' value='%s'> ", i, GW_NAME_LEN - 1, esc(d.name).c_str());
-        r->printf("MAC <input class='t' name='d%d_mac' value='%s' placeholder='AA:BB:CC:DD:EE:FF'><br>", i,
-            macPretty(d.mac).c_str());
-        r->printf("Key <input style='width:300px' name='d%d_key' maxlength='32' placeholder='%s'><br>", i,
-            d.key[0] ? "(stored - leave empty to keep)" : "32 hex characters");
-        r->printf("N2k instance <input class='n' name='d%d_inst' value='%u'> ", i, d.instance);
-        r->printf("Aux / charged battery instance <input class='n' name='d%d_aux' value='%u'>", i, d.auxInstance);
-        r->print("<br><small>Battery monitor: instance = house battery, aux = starter battery. "
-                 "Chargers/inverters: instance = device, aux = battery being charged.</small>");
-        r->print("<br><b>Battery (battery monitors only):</b><br>");
-        r->printf("Capacity <input class='n' name='d%d_cap' value='%.0f'> Ah ", i, d.capacityAh);
-        r->printf("SOH <input class='n' name='d%d_soh' value='%u'> %% ", i, d.stateOfHealth);
-        snprintf(n, sizeof(n), "d%d_nv", i);
-        r->print("Nominal ");
-        printSelect(r, n, d.nominalVoltage, nomVolt, 7);
-        r->print("<br>Type ");
-        snprintf(n, sizeof(n), "d%d_bt", i);
-        printSelect(r, n, d.batType, batTypes, 3);
-        r->print(" Chemistry ");
-        snprintf(n, sizeof(n), "d%d_ch", i);
-        printSelect(r, n, d.batChemistry, batChem, 5);
-        r->printf("<br>Peukert <input class='n' name='d%d_pk' value='%.2f'> ", i, d.peukertExponent);
-        r->printf("Charge efficiency <input class='n' name='d%d_ce' value='%d'> %% ", i, d.chargeEfficiency);
-        r->printf("Temp. coefficient <input class='n' name='d%d_tc' value='%d'> %%", i, d.tempCoefficient);
-        r->print("</fieldset>");
-    }
-    r->print("<input type='submit' value='Save and restart'></form></body></html>");
-    request->send(r);
+    return true;
+}
+
+static void handleConfigGet(AsyncWebServerRequest* request)
+{
+    if (!webCheckAuth(request)) return;
+    sendChunked(request, printConfigPart);
 }
 
 static String param(AsyncWebServerRequest* request, const String& name)

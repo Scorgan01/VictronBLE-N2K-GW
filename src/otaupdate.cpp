@@ -5,6 +5,51 @@
 
 #include "otaupdate.h"
 
+#include "webconfig.h" // common page layout
+
+// body of the firmware update page (head and menu: webBeginPage())
+static const char UPDATE_BODY[] PROGMEM =
+    "<table class='kv'><tr><th>Current firmware</th><td>" FW_VERSION "</td></tr></table>"
+    "<fieldset class='dev'><legend>Upload new firmware</legend>"
+    "<form method='POST' action='#' enctype='multipart/form-data' id='upload-form'>"
+    "<p><input type='file' name='update' accept='.bin'></p>"
+    "<p><input type='submit' value='Upload and update'></p>"
+    "</form>"
+    "<div class='bar'><div id='prg'>0%</div></div>"
+    "<p id='msg'></p>"
+    "</fieldset>"
+    "<script>"
+    "var prg=document.getElementById('prg'),msg=document.getElementById('msg'),form=document.getElementById('upload-form');"
+    "function done(t,ok){msg.textContent=t;msg.className=ok?'ok':'bad';}"
+    "form.addEventListener('submit',function(e){"
+    "e.preventDefault();"
+    "if(!form.update.files.length){done('Please select a firmware file (.bin) first.',false);return;}"
+    "var req=new XMLHttpRequest();"
+    "req.open('POST','/update');"
+    "req.upload.addEventListener('progress',function(p){"
+    "if(p.lengthComputable){var w=Math.round(p.loaded/p.total*100)+'%';prg.textContent=w;prg.style.width=w;"
+    "if(w==='100%')prg.style.backgroundColor='#04AA6D';}"
+    "});"
+    "req.onload=function(){if(req.responseText==='OK'){done('Update done - gateway restarts, status page loads in 15 s.',true);"
+    "setTimeout(function(){location='/';},15000);}else done('Update FAILED',false);};"
+    "req.onerror=function(){done('Upload FAILED - connection lost',false);};"
+    "msg.textContent='Uploading ...';msg.className='';"
+    "req.send(new FormData(form));"
+    "});"
+    "</script></body></html>";
+
+// body of the log page: live debug messages via WebSocket /log
+static const char LOG_BODY[] PROGMEM =
+    "<div id='log'></div>"
+    "<script>"
+    "var log=document.getElementById('log');"
+    "function add(t){var end=log.scrollTop+log.clientHeight>=log.scrollHeight-20;"
+    "var d=document.createElement('div');d.textContent=t;log.appendChild(d);if(end)log.scrollTop=log.scrollHeight;}"
+    "var socket=new WebSocket('ws://'+window.location.host+'/log');"
+    "socket.onmessage=function(event){add(event.data);};"
+    "socket.onclose=function(){add('--- connection closed, reload page to reconnect ---');};"
+    "</script></body></html>";
+
 AsyncWebServer myWebServer(WEBSERVER_PORT);
 AsyncWebSocket myLogWebSocket("/log");
 
@@ -72,7 +117,6 @@ void onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* client, AwsEventTyp
 {
     if (type == WS_EVT_CONNECT) {
         debugOutput("Web client connected.", LogLevel::Trace);
-        client->text("Welcome to VictronGW web log!");
     } else if (type == WS_EVT_DISCONNECT) {
         debugOutput("Web client disconnected.", LogLevel::Trace);
     }
@@ -80,13 +124,12 @@ void onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* client, AwsEventTyp
 
 void otaDefineOTAWebSite() // Define OTA web pages with code update function
 {
-    String wbPgUpdateIndex;
-
-    otaDefineOTAWebPages(wbPgUpdateIndex);
-
-    myWebServer.on("/update", HTTP_GET, [wbPgUpdateIndex](AsyncWebServerRequest* request) {
+    myWebServer.on("/update", HTTP_GET, [](AsyncWebServerRequest* request) {
         if (!webCheckAuth(request)) return;
-        request->send(200, "text/html", wbPgUpdateIndex);
+        AsyncResponseStream* r = request->beginResponseStream("text/html", 4096); // whole page fits: no buffer regrowth
+        webBeginPage(r, "Firmware update", WebPage::Update);
+        r->print(FPSTR(UPDATE_BODY));
+        request->send(r);
     });
 
     myWebServer.on("/update", HTTP_POST, [](AsyncWebServerRequest* request) {
@@ -120,73 +163,9 @@ void otaDefineOTAWebSite() // Define OTA web pages with code update function
 
     myWebServer.on("/log", HTTP_GET, [](AsyncWebServerRequest* request) {
         if (!webCheckAuth(request)) return;
-        request->send(200, "text/html",
-            "<!DOCTYPE html>"
-            "<html>"
-            "<head>"
-            "<title>VictronGW Log</title>"
-            "<script>"
-            "var socket = new WebSocket('ws://' + window.location.hostname + '/log');"
-            "socket.onmessage = function(event) {"
-            "  var log = document.getElementById('log');"
-            "  log.innerHTML += event.data + '<br>';"
-            "};"
-            "</script>"
-            "</head>"
-            "<body>"
-            "<h1>VictronGW Log</h1>"
-            "<p><a href='/'>Status</a></p>"
-            "<div id='log' style='height:1200px;font-size:10px;overflow:auto;border:1px solid #ccc;'></div>"
-            "</body>"
-            "</html>");
+        AsyncResponseStream* r = request->beginResponseStream("text/html", 4096); // whole page fits: no buffer regrowth
+        webBeginPage(r, "Log", WebPage::Log);
+        r->print(FPSTR(LOG_BODY));
+        request->send(r);
     });
-}
-
-void otaDefineOTAWebPages(String& pg_update) // Define OTA update page
-{
-    String style = "<style>#file-input,input{width:100%;height:44px;border-radius:4px;margin:10px auto;font-size:15px}"
-                   "input{width:75%;background:#f1f1f1;border:0;padding:0 15px}body{background:#3498db;font-family:sans-serif;font-size:14px;color:#777}"
-                   "#file-input{padding:0;border:1px solid #ddd;line-height:44px;text-align:left;display:block;cursor:pointer}"
-                   "#bar,#prgbar{background-color:#f1f1f1;border-radius:10px}#bar{background-color:#3498db;width:0%;height:10px}"
-                   "form{background:#fff;max-width:400px;margin:75px auto;padding:30px;border-radius:5px;text-align:center}"
-                   ".btn{background:#3498db;color:#fff;cursor:pointer}</style>";
-
-    pg_update = "<!DOCTYPE html>"
-                "<html>"
-                "<head>"
-                "<title>VictronGW OTA Update</title>"
-                "</head>"
-                "<body>"
-                "<form method='POST' action='#' enctype='multipart/form-data' id='upload-form'>"
-                "<h1>VictronGW OTA Update</h1>"
-                "<p>Firmware " FW_VERSION "</p>"
-                "<input type='file' name='update'>"
-                "<input type='submit' class='btn' value='Update'>"
-                "<div style='width:100%;background-color:#e0e0e0;border-radius:8px;'>"
-                "<div id='prg' style='width:0%;background-color:#2196F3;padding:2px;border-radius:8px;color:white;text-align:center;'>0%</div>"
-                "</div>"
-                "<p><a href='/'>Status</a></p>"
-                "</form>"
-                "<script>"
-                "var prg = document.getElementById('prg');"
-                "var form = document.getElementById('upload-form');"
-                "form.addEventListener('submit', function(e){"
-                "e.preventDefault();"
-                "var data = new FormData(form);"
-                "var req = new XMLHttpRequest();"
-                "req.open('POST', '/update');"
-                "req.upload.addEventListener('progress', function(p){"
-                "if(p.lengthComputable){"
-                "let w = Math.round((p.loaded / p.total) * 100) + '%';"
-                "prg.innerHTML = w;"
-                "prg.style.width = w;"
-                "if(w === '100%') prg.style.backgroundColor = '#04AA6D';"
-                "}"
-                "});"
-                "req.onload = function(){ prg.innerHTML = (req.responseText === 'OK') ? 'Done - restarting' : 'Update FAILED'; };"
-                "req.send(data);"
-                "});"
-                "</script>"
-        + style + "</body>"
-                  "</html>";
 }

@@ -17,6 +17,15 @@ bool n2kSendDeviceData(const GwDeviceCfg& cfg, const VictronDeviceState& st, uns
 // Send static PGN 127513 (battery configuration) for a battery monitor device
 bool n2kSendBatteryConfig(const GwDeviceCfg& cfg);
 
+// Send counters per transmitted PGN; "sent" = accepted by the CAN send buffer, "failed" = SendMsg() returned false
+typedef struct {
+    unsigned long pgn;
+    const char* name;
+    uint32_t sent;
+    uint32_t failed;
+} N2kTxStats;
+bool n2kGetTxStats(int idx, N2kTxStats& out); // idx 0..; false if no more PGNs
+
 // Log decoded record values (debug output, level 6)
 void n2kLogDeviceData(const GwDeviceCfg& cfg, const VictronDeviceState& st);
 

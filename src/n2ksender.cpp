@@ -33,13 +33,45 @@ const unsigned long N2kTransmitMessages[] PROGMEM = {
     0
 };
 
+// send counters per PGN (index as in N2kTransmitMessages); written in loop(), read by the web page task
+// (aligned 32 bit values: reads are atomic, no lock needed)
+static const int N2K_TX_PGN_COUNT = sizeof(N2kTransmitMessages) / sizeof(N2kTransmitMessages[0]) - 1;
+static volatile uint32_t txOk[N2K_TX_PGN_COUNT];
+static volatile uint32_t txFailed[N2K_TX_PGN_COUNT];
+
+static void countSend(unsigned long pgn, bool ok)
+{
+    for (int i = 0; i < N2K_TX_PGN_COUNT; i++) {
+        if (N2kTransmitMessages[i] == pgn) {
+            if (ok) txOk[i]++; else txFailed[i]++;
+            return;
+        }
+    }
+}
+
+bool n2kGetTxStats(int idx, N2kTxStats& out)
+{
+    static const char* const names[N2K_TX_PGN_COUNT] = { "DC detailed status", "Charger status", "Battery status",
+        "Battery configuration", "Converter status" };
+    if (idx < 0 || idx >= N2K_TX_PGN_COUNT) return false;
+    out.pgn = N2kTransmitMessages[idx];
+    out.name = names[idx];
+    out.sent = txOk[idx];
+    out.failed = txFailed[idx];
+    return true;
+}
+
 // NAN-safe conversions to N2k "not available"
 static inline double n2kD(float v) { return isnan(v) ? N2kDoubleNA : (double)v; }
 static inline double n2kTempK(float c) { return isnan(c) ? N2kDoubleNA : CToKelvin((double)c); }
 
 static bool sendMsg(tN2kMsg& msg)
 {
-    if (NMEA2000.SendMsg(msg)) return true;
+    if (NMEA2000.SendMsg(msg)) {
+        countSend(msg.PGN, true);
+        return true;
+    }
+    countSend(msg.PGN, false);
     debugOutput("Error sending N2k PGN " + String(msg.PGN), LogLevel::Warn);
     return false;
 }
