@@ -2,9 +2,9 @@
 
 A gateway that reads **Victron Energy** devices over **Bluetooth LE ("Instant Readout")** and sends their data to an **NMEA 2000** network. Built for the **M5Stack Atom Lite** with an **M5Stack CAN Unit**.
 
-The main use is a **Victron SmartShunt / BMV** battery monitor. Every other device type that the [victronble](https://gitea.sh3d.com.au/Sh3d/VictronBLE) library decodes is supported too: SmartSolar MPPT, Orion DC-DC, Blue Smart AC chargers, and Phoenix / Multi RS / VE.Bus inverters. One gateway handles up to 8 devices.
+It basically leverages the capabilities of the [victronble](https://gitea.sh3d.com.au/Sh3d/VictronBLE) library. The main use is a **Victron SmartShunt / BMV** battery monitor. Every other device type that the victronble library decodes is supported, *but has not been tested*: SmartSolar MPPT, Orion DC-DC, Blue Smart AC chargers, and Phoenix / Multi RS / VE.Bus inverters. One gateway handles up to 8 devices.
 
-No pairing is needed. The gateway only listens to the encrypted broadcasts that Victron devices send about once per second.
+No pairing is needed. The gateway listens to the encrypted broadcasts that Victron devices send about once per second.
 
 ## NMEA 2000 output
 
@@ -19,24 +19,19 @@ No pairing is needed. The gateway only listens to the encrypted broadcasts that 
 | AC charger (Blue Smart) | 127507 Charger Status, 127508 per output | charge state, voltage and current of outputs 1–3 |
 | Inverter (Phoenix, Multi RS, VE.Bus) | 127750 Converter Status, 127508 | operating state, temperature / overload / low-voltage alarms, battery voltage and current |
 
-- Values the device reports as "not available" are sent as N/A, never as 0. Examples: SOC before the shunt has synchronised, time remaining while idle.
+- Values the device reports as "not available" are sent as N/A.
 - If a device sends nothing for 10 s (configurable), the gateway stops sending its PGNs instead of repeating old values.
 - Battery capacity and state of health are not part of the Bluetooth data. You set them on the configuration page.
 
 ## Hardware
 
-| Part | Notes |
-|---|---|
-| M5Stack Atom Lite | ESP32-PICO-D4, 4 MB flash |
-| M5Stack CAN Unit (CA-IS3050G) | connected to the Atom header pins: **CAN TX = G22, CAN RX = G19** |
-| NMEA 2000 drop cable | CAN H / CAN L to the CAN Unit; power the Atom from the bus through a 12 V → 5 V converter |
-
-To use other pins, change `ESP32_CAN_TX_PIN` and `ESP32_CAN_RX_PIN` in `platformio.ini`.
+The code has been designed and tested on M5Stack Atom Lite (ESP32-PICO-D4, 4 MB flash) + M5Stack CAN Unit (CA-IS3050G).
+Atom GIIO pins: **CAN TX = G22, CAN RX = G19**. To use other pins, change `ESP32_CAN_TX_PIN` and `ESP32_CAN_RX_PIN` in `platformio.ini`.
 
 ## Getting started
 
 1. **Install** [PlatformIO](https://platformio.org/) (VS Code extension or CLI).
-2. **Create your secrets files** from the examples. Neither file is ever committed (see `.gitignore`):
+2. **Create your secrets files** from the examples.
    ```sh
    cp include/WiFiSecrets.h.example include/WiFiSecrets.h       # required
    cp include/VictronSecrets.h.example include/VictronSecrets.h # optional
@@ -79,30 +74,28 @@ Saving the configuration stores it in flash memory (NVS) and restarts the gatewa
 
 ## Limitations
 
-- Midpoint voltage (BMV aux mode "midpoint") is not decoded by victronble 0.7.2.
+- Features and functions are limited to the options of the victronble library.
 - Consumed Ah, solar PV power and daily yield have no standard NMEA 2000 PGN. They only appear in the log and on the status page.
-- victronble 0.7.2 lists Smart Lithium, Lynx Smart BMS, Smart Battery Protect and DC Energy Meter as device types but cannot decode them. The gateway detects these devices but sends nothing for them.
+- victronble 0.7.2 lists Smart Lithium, Lynx Smart BMS, Smart Battery Protect and DC Energy Meter as device types but cannot decode them.
 - Chargers and inverters report their output via PGN 127508 on their own instance, so some displays list them as additional batteries.
 
 ## Libraries
 
-| Library | License |
-|---|---|
-| [NMEA2000](https://github.com/ttlappalainen/NMEA2000) and [NMEA2000_esp32](https://github.com/ttlappalainen/NMEA2000_esp32), Timo Lappalainen | MIT |
-| [victronble](https://gitea.sh3d.com.au/Sh3d/VictronBLE) 0.7.2, Scott Penrose | MIT |
-| [ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer), [AsyncTCP](https://github.com/ESP32Async/AsyncTCP) | LGPL-3.0 |
-| Arduino-ESP32 core 2.0.17 (espressif32 platform 6.13.0), ESP32 BLE Arduino | LGPL-2.1+, Apache-2.0 |
+| Library |
+|---|
+| [NMEA2000](https://github.com/ttlappalainen/NMEA2000) and [NMEA2000_esp32](https://github.com/ttlappalainen/NMEA2000_esp32), Timo Lappalainen |
+| [victronble](https://gitea.sh3d.com.au/Sh3d/VictronBLE) 0.7.2, Scott Penrose |
+| [ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer), [AsyncTCP](https://github.com/ESP32Async/AsyncTCP) |
+| Arduino-ESP32 core 2.0.17 (espressif32 platform 6.13.0), ESP32 BLE Arduino |
 
 ## Credits
 
 - N2k handling is based on code by [AK-Homberger](https://github.com/AK-Homberger).
 - The web OTA update builds on the ArduinoOTA example and work by Rui Santos ([randomnerdtutorials.com](http://randomnerdtutorials.com)).
-- The OTA page design was inspired by [lastminuteengineers.com](https://lastminuteengineers.com/esp32-ota-web-updater-arduino-ide/).
 
 This project is not affiliated with or supported by Victron Energy.
 
 ## License
 
-Copyright (C) 2026 Ulrich Meine
-
+Copyright (C) 2026
 This program is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE).
