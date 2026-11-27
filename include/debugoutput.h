@@ -20,7 +20,7 @@ enum class LogLevel : uint8_t {
     All = 7
 };
 
-constexpr LogLevel MIN_LOG_LEVEL = LogLevel::All; // default log level, until set from the configuration (web page)
+constexpr LogLevel MIN_LOG_LEVEL = LogLevel::Info; // default log level, until set from the configuration (web page)
 extern HardwareSerial Serial;
 
 const char* logLevelName(LogLevel logLevel);
