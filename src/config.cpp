@@ -3,6 +3,8 @@
 #include "config.h"
 #include <Preferences.h>
 
+#include "debugoutput.h"
+
 #if __has_include("VictronSecrets.h")
 #include "VictronSecrets.h"
 #endif
@@ -20,16 +22,16 @@
 #endif
 
 static const char* NVS_NAMESPACE = "gwcfg";
-static const char* NVS_KEY = "cfg";
+static const char* NVS_KEY_CHECK = "n2kInt"; // present = configuration has been saved once
 
 GwConfig gwConfig;
 
 void configSetDefaults(GwConfig& cfg)
 {
     memset(&cfg, 0, sizeof(cfg));
-    cfg.version = GW_CONFIG_VERSION;
     cfg.n2kIntervalMs = 1500; // N2K standard interval; Victron devices advertise about once per second
     cfg.staleTimeoutS = 10;
+    cfg.logLevel = (uint8_t)MIN_LOG_LEVEL;
 
     for (int i = 0; i < GW_MAX_DEVICES; i++) {
         GwDeviceCfg& d = cfg.dev[i];
@@ -57,19 +59,48 @@ void configSetDefaults(GwConfig& cfg)
     }
 }
 
+// NVS key of a device parameter: "d<i>_<name>" (NVS keys: max. 15 characters)
+static const char* devKey(char* buf, int i, const char* name)
+{
+    snprintf(buf, 16, "d%d_%s", i, name);
+    return buf;
+}
+
+// read a string, if the key exists (otherwise the default in 'value' stays)
+static void getStr(Preferences& prefs, const char* key, char* value, size_t maxLen)
+{
+    if (prefs.isKey(key)) prefs.getString(key, value, maxLen);
+}
+
 bool configLoad(GwConfig& cfg)
 {
     Preferences prefs;
     bool loaded = false;
+    char k[16];
 
-    configSetDefaults(cfg);
-    if (prefs.begin(NVS_NAMESPACE, true)) {
-        GwConfig tmp;
-        if (prefs.getBytesLength(NVS_KEY) == sizeof(GwConfig)
-            && prefs.getBytes(NVS_KEY, &tmp, sizeof(tmp)) == sizeof(tmp)
-            && tmp.version == GW_CONFIG_VERSION) {
-            cfg = tmp;
-            loaded = true;
+    configSetDefaults(cfg); // every missing key keeps its default
+    if (prefs.begin(NVS_NAMESPACE, true)) { // fails, if the namespace does not exist yet
+        loaded = prefs.isKey(NVS_KEY_CHECK);
+        cfg.n2kIntervalMs = prefs.getUShort("n2kInt", cfg.n2kIntervalMs);
+        cfg.staleTimeoutS = prefs.getUShort("stale", cfg.staleTimeoutS);
+        cfg.logLevel = prefs.getUChar("logLvl", cfg.logLevel);
+
+        for (int i = 0; i < GW_MAX_DEVICES; i++) {
+            GwDeviceCfg& d = cfg.dev[i];
+            d.enabled = prefs.getUChar(devKey(k, i, "en"), d.enabled);
+            getStr(prefs, devKey(k, i, "name"), d.name, sizeof(d.name));
+            getStr(prefs, devKey(k, i, "mac"), d.mac, sizeof(d.mac));
+            getStr(prefs, devKey(k, i, "key"), d.key, sizeof(d.key));
+            d.instance = prefs.getUChar(devKey(k, i, "inst"), d.instance);
+            d.auxInstance = prefs.getUChar(devKey(k, i, "aux"), d.auxInstance);
+            d.capacityAh = prefs.getFloat(devKey(k, i, "cap"), d.capacityAh);
+            d.stateOfHealth = prefs.getUChar(devKey(k, i, "soh"), d.stateOfHealth);
+            d.batType = prefs.getUChar(devKey(k, i, "bt"), d.batType);
+            d.batChemistry = prefs.getUChar(devKey(k, i, "ch"), d.batChemistry);
+            d.nominalVoltage = prefs.getUChar(devKey(k, i, "nv"), d.nominalVoltage);
+            d.tempCoefficient = prefs.getChar(devKey(k, i, "tc"), d.tempCoefficient);
+            d.peukertExponent = prefs.getFloat(devKey(k, i, "pk"), d.peukertExponent);
+            d.chargeEfficiency = prefs.getChar(devKey(k, i, "ce"), d.chargeEfficiency);
         }
         prefs.end();
     }
@@ -81,16 +112,42 @@ bool configLoad(GwConfig& cfg)
     }
     if (cfg.n2kIntervalMs < 100) cfg.n2kIntervalMs = 100;
     if (cfg.staleTimeoutS < 2) cfg.staleTimeoutS = 2;
+    if (cfg.logLevel > (uint8_t)LogLevel::All) cfg.logLevel = (uint8_t)MIN_LOG_LEVEL;
     return loaded;
 }
 
 bool configSave(const GwConfig& cfg)
 {
     Preferences prefs;
+    bool ok = true;
+    char k[16];
+
     if (!prefs.begin(NVS_NAMESPACE, false)) return false;
-    size_t written = prefs.putBytes(NVS_KEY, &cfg, sizeof(cfg));
+    prefs.clear(); // removes obsolete keys of older firmware versions, too
+
+    ok &= prefs.putUShort("n2kInt", cfg.n2kIntervalMs) > 0;
+    ok &= prefs.putUShort("stale", cfg.staleTimeoutS) > 0;
+    ok &= prefs.putUChar("logLvl", cfg.logLevel) > 0;
+
+    for (int i = 0; i < GW_MAX_DEVICES; i++) {
+        const GwDeviceCfg& d = cfg.dev[i];
+        ok &= prefs.putUChar(devKey(k, i, "en"), d.enabled) > 0;
+        ok &= prefs.putString(devKey(k, i, "name"), d.name) == strlen(d.name);
+        ok &= prefs.putString(devKey(k, i, "mac"), d.mac) == strlen(d.mac);
+        ok &= prefs.putString(devKey(k, i, "key"), d.key) == strlen(d.key);
+        ok &= prefs.putUChar(devKey(k, i, "inst"), d.instance) > 0;
+        ok &= prefs.putUChar(devKey(k, i, "aux"), d.auxInstance) > 0;
+        ok &= prefs.putFloat(devKey(k, i, "cap"), d.capacityAh) > 0;
+        ok &= prefs.putUChar(devKey(k, i, "soh"), d.stateOfHealth) > 0;
+        ok &= prefs.putUChar(devKey(k, i, "bt"), d.batType) > 0;
+        ok &= prefs.putUChar(devKey(k, i, "ch"), d.batChemistry) > 0;
+        ok &= prefs.putUChar(devKey(k, i, "nv"), d.nominalVoltage) > 0;
+        ok &= prefs.putChar(devKey(k, i, "tc"), d.tempCoefficient) > 0;
+        ok &= prefs.putFloat(devKey(k, i, "pk"), d.peukertExponent) > 0;
+        ok &= prefs.putChar(devKey(k, i, "ce"), d.chargeEfficiency) > 0;
+    }
     prefs.end();
-    return written == sizeof(cfg);
+    return ok;
 }
 
 bool configNormalizeMac(const char* in, char out[GW_MAC_LEN])

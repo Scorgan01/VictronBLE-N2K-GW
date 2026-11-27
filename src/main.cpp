@@ -111,6 +111,8 @@ void setup()
     } else {
         debugOutput("Setup: No stored configuration - using defaults. Configure devices at http://" + String(WIFI_HOST) + ".local/config", LogLevel::Warn);
     }
+    setLogLevel((LogLevel)gwConfig.logLevel);
+    debugOutput(String("Setup: Log level ") + logLevelName((LogLevel)gwConfig.logLevel), LogLevel::Info);
     int enabledDevices = 0;
     for (i = 0; i < GW_MAX_DEVICES; i++) {
         const GwDeviceCfg& d = gwConfig.dev[i];

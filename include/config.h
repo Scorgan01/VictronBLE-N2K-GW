@@ -1,5 +1,6 @@
 // Gateway configuration: Victron devices + battery parameters + N2k settings
-// Stored in ESP32 NVS, editable via web page /config, defaults from VictronSecrets.h
+// Stored in ESP32 NVS as key-value pairs (namespace "gwcfg"), editable via web page /config,
+// defaults from VictronSecrets.h. New fields: add a key in configLoad()/configSave(); missing keys keep defaults.
 
 #ifndef _CONFIG_H
 #define _CONFIG_H
@@ -10,7 +11,6 @@
 #define GW_NAME_LEN 24
 #define GW_MAC_LEN 13 // 12 lower-case hex chars + '\0'
 #define GW_KEY_LEN 33 // 32 hex chars + '\0'
-#define GW_CONFIG_VERSION 1 // increment on any change of the structs below
 
 typedef struct {
     uint8_t enabled; // 1 = monitor this device
@@ -31,9 +31,9 @@ typedef struct {
 } GwDeviceCfg;
 
 typedef struct {
-    uint16_t version; // GW_CONFIG_VERSION
     uint16_t n2kIntervalMs; // N2k send period for measured values
     uint16_t staleTimeoutS; // stop sending device data, if no BLE update for this time
+    uint8_t logLevel; // LogLevel of debug output (Serial + web log)
     GwDeviceCfg dev[GW_MAX_DEVICES];
 } GwConfig;
 

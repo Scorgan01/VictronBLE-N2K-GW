@@ -10,7 +10,7 @@
 // body of the firmware update page (head and menu: webBeginPage())
 static const char UPDATE_BODY[] PROGMEM =
     "<table class='kv'><tr><th>Current firmware</th><td>" FW_VERSION "</td></tr></table>"
-    "<fieldset class='dev'><legend>Upload new firmware</legend>"
+    "<fieldset class='dev up'><legend>Upload new firmware</legend>"
     "<form method='POST' action='#' enctype='multipart/form-data' id='upload-form'>"
     "<p><input type='file' name='update' accept='.bin'></p>"
     "<p><input type='submit' value='Upload and update'></p>"

@@ -20,10 +20,12 @@ enum class LogLevel : uint8_t {
     All = 7
 };
 
-constexpr LogLevel MIN_LOG_LEVEL = LogLevel::Info; // specify minimum log level
+constexpr LogLevel MIN_LOG_LEVEL = LogLevel::All; // default log level, until set from the configuration (web page)
 extern HardwareSerial Serial;
 
 const char* logLevelName(LogLevel logLevel);
+void setLogLevel(LogLevel logLevel); // active log level: messages with a higher level are dropped
+bool logLevelActive(LogLevel logLevel); // true, if messages of this level are written (skip building expensive texts)
 
 void debugOutput(String text, LogLevel logLevel = LogLevel::Info);
 

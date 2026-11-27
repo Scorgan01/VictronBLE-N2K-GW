@@ -20,9 +20,21 @@ const char* logLevelName(LogLevel logLevel)
     return "?";
 }
 
+static volatile LogLevel activeLogLevel = MIN_LOG_LEVEL; // 1 byte: safe to read from all tasks
+
+void setLogLevel(LogLevel logLevel)
+{
+    activeLogLevel = logLevel;
+}
+
+bool logLevelActive(LogLevel logLevel)
+{
+    return logLevel <= activeLogLevel;
+}
+
 void debugOutput(String text, LogLevel logLevel)
 {
-    if (logLevel > MIN_LOG_LEVEL || !Serial) return; // build the message only, if it is written
+    if (logLevel > activeLogLevel || !Serial) return; // build the message only, if it is written
 
     String logMessage = String("[") + logLevelName(logLevel) + "] " + text;
     Serial.println(logMessage);

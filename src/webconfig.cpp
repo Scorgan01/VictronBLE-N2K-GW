@@ -26,7 +26,8 @@ static const char PAGE_HEAD[] PROGMEM = "<!DOCTYPE html><html><head><meta charse
                                         "fieldset{margin-bottom:14px;border:1px solid #aaa;border-radius:4px;padding:10px 14px;max-width:860px;box-sizing:border-box}"
                                         "fieldset.dev{background:#f0f0f0}legend{font-weight:bold;padding:0 4px}"
                                         ".g{display:grid;grid-template-columns:150px 250px 240px auto;gap:10px 14px;align-items:center}"
-                                        ".g .w{grid-column:2/-1}.g .r{grid-column:1/-1}.bat{display:contents}.bat.off{display:none}"
+                                        ".g .w{grid-column:2/-1}.g .r{grid-column:1/-1}"
+                                        ".opt{display:contents}.en:not(:checked)~.opt{display:none}.g input.en{justify-self:start}"
                                         "@media(max-width:640px){.g{grid-template-columns:max-content 1fr}.g .w{grid-column:2}}"
                                         ".ok{color:#080}.bad{color:#c00}"
                                         "nav{margin:0 0 18px}nav a{display:inline-block;padding:6px 14px;margin:0 6px 6px 0;"
@@ -35,6 +36,10 @@ static const char PAGE_HEAD[] PROGMEM = "<!DOCTYPE html><html><head><meta charse
                                         "#log{height:70vh;overflow:auto;border:1px solid #ccc;padding:6px;font:12px monospace;white-space:pre-wrap}"
                                         ".bar{max-width:420px;background:#e0e0e0;border-radius:6px;margin:12px 0}"
                                         "#prg{width:0%;background:#2196F3;color:#fff;text-align:center;border-radius:6px;padding:2px 0}"
+                                        // update page: white boxes on the grey upload box
+                                        ".up input[type=file],.up .bar,.up #msg{display:block;box-sizing:border-box;width:100%;max-width:420px;"
+                                        "background:#fff;border:1px solid #aaa;border-radius:6px}"
+                                        ".up input[type=file]{padding:8px}.up .bar{padding:3px}.up #msg{padding:8px;min-height:2.6em;margin:12px 0 4px}"
                                         "</style>";
 
 void webBeginPage(Print* r, const char* title, WebPage active, const char* extraHead)
@@ -240,15 +245,19 @@ static bool printConfigPart(Print* r, int part)
         // record type is sent unencrypted -> known after the first advert, even with a wrong key
         VictronDeviceState st;
         uint8_t type = victronGetState(i, st) ? st.recordType : VICTRONBLE_DEV_UNKNOWN;
+        // battery fields, unless the device is identified as one without battery data
         bool battery = type == VICTRONBLE_DEV_UNKNOWN || type == VICTRONBLE_DEV_BATTERY_MONITOR;
         r->printf("<fieldset class='dev'><legend>Device %d%s%s</legend><div class='g'>", i + 1,
             type != VICTRONBLE_DEV_UNKNOWN ? " &ndash; " : "",
             type != VICTRONBLE_DEV_UNKNOWN ? victronble_device_type_str((victronble_device_type_t)type) : "");
-        r->printf("<label>Enabled</label><div class='w'><input type='checkbox' name='d%d_en' value='1'%s></div>", i,
+        // checkbox is a direct grid item: the following .opt block (all other parameters) is hidden by CSS,
+        // while it is unchecked; hidden fields are still submitted -> stored MAC/key/... are kept
+        r->printf("<label>Enabled</label><input class='en w' type='checkbox' name='d%d_en' value='1'%s>", i,
             d.enabled ? " checked" : "");
-        r->printf("<label>Name</label><div><input class='t' name='d%d_name' maxlength='%d' value='%s'></div>", i,
+        r->printf("<label>Name</label><div class='w'><input class='t' name='d%d_name' maxlength='%d' value='%s'></div>", i,
             GW_NAME_LEN - 1, esc(d.name).c_str());
-        r->printf("<label>MAC</label><div><input class='t' name='d%d_mac' value='%s' placeholder='AA:BB:CC:DD:EE:FF'></div>", i,
+        r->print("<div class='opt'>");
+        r->printf("<label>MAC</label><div class='w'><input class='t' name='d%d_mac' value='%s' placeholder='AA:BB:CC:DD:EE:FF'></div>", i,
             macPretty(d.mac).c_str());
         r->printf("<label>Key</label><div class='w'><input class='k' name='d%d_key' maxlength='32' placeholder='%s'></div>", i,
             d.key[0] ? "(stored - leave empty to keep)" : "32 hex characters");
@@ -257,10 +266,13 @@ static bool printConfigPart(Print* r, int part)
             d.auxInstance);
         r->print("<small class='r'>Battery monitor: instance = house battery, aux = starter battery. "
                  "Chargers/inverters: instance = device, aux = battery being charged.</small>");
-        // hidden fields are still submitted -> stored values are kept
-        r->printf("<div class='bat%s'>", battery ? "" : " off");
-        r->printf("<b class='r'>Battery (battery monitors only)%s</b>",
-            type == VICTRONBLE_DEV_UNKNOWN ? " <small>- shown until the device type is detected</small>" : "");
+        // no battery part for devices identified without battery data (smaller page); without these fields
+        // the POST keeps the stored battery values (see handleConfigPost)
+        if (!battery) {
+            r->print("</div></div></fieldset>"); // .opt, .g
+            return true;
+        }
+        r->printf("<b class='r'>Battery%s</b>", type == VICTRONBLE_DEV_UNKNOWN ? " <small>(battery monitors only)</small>" : "");
         r->printf("<label>Capacity</label><div><input class='n' name='d%d_cap' value='%.0f'> Ah</div>", i, d.capacityAh);
         r->printf("<label>SOH</label><div><input class='n' name='d%d_soh' value='%u'> %%</div>", i, d.stateOfHealth);
         r->print("<label>Nominal voltage</label><div>");
@@ -278,7 +290,7 @@ static bool printConfigPart(Print* r, int part)
             d.chargeEfficiency);
         r->printf("<label>Temp. coefficient</label><div><input class='n' name='d%d_tc' value='%d'> %%</div>", i,
             d.tempCoefficient);
-        r->print("</div></div></fieldset>"); // .bat, .g
+        r->print("</div></div></fieldset>"); // .opt, .g
         return true;
     }
     if (part > GW_MAX_DEVICES) {
@@ -306,11 +318,14 @@ static bool printConfigPart(Print* r, int part)
 
     r->print("<form method='POST' action='/config'>");
     // fields in a grid of label / input pairs (2 pairs per row, 1 on small screens) -> aligned inputs
-    r->printf("<fieldset><legend>NMEA2000</legend><div class='g'>"
-              "<label>Send interval</label><div><input class='n' name='n2k_int' value='%u'> ms</div>"
+    static const char* const logLevels[] = { "Off", "Fatal", "Error", "Warn", "Info", "Debug", "Trace", "All" };
+    r->printf("<fieldset><legend>Gateway</legend><div class='g'>"
+              "<label>N2k send interval</label><div><input class='n' name='n2k_int' value='%u'> ms</div>"
               "<label>Stop sending after</label><div><input class='n' name='stale' value='%u'> s without BLE data</div>"
-              "</div></fieldset>",
+              "<label>Log level</label><div class='w'>",
         gwConfig.n2kIntervalMs, gwConfig.staleTimeoutS);
+    printSelect(r, "loglvl", gwConfig.logLevel, logLevels, 8);
+    r->print(" <small>Serial and web log</small></div></div></fieldset>");
 
     return true;
 }
@@ -338,6 +353,7 @@ static void handleConfigPost(AsyncWebServerRequest* request)
     cfg.n2kIntervalMs = constrain(v, 100, 60000);
     v = param(request, "stale").toInt();
     cfg.staleTimeoutS = constrain(v, 2, 3600);
+    if (request->hasParam("loglvl", true)) cfg.logLevel = constrain(param(request, "loglvl").toInt(), 0, (int)LogLevel::All);
 
     for (int i = 0; i < GW_MAX_DEVICES; i++) {
         GwDeviceCfg& d = cfg.dev[i];
@@ -371,14 +387,17 @@ static void handleConfigPost(AsyncWebServerRequest* request)
 
         d.instance = constrain(param(request, pre + "inst").toInt(), 0, 252);
         d.auxInstance = constrain(param(request, pre + "aux").toInt(), 0, 252);
-        d.capacityAh = constrain(param(request, pre + "cap").toFloat(), 0.0f, 100000.0f);
-        d.stateOfHealth = constrain(param(request, pre + "soh").toInt(), 0, 100);
-        d.nominalVoltage = constrain(param(request, pre + "nv").toInt(), 0, 6);
-        d.batType = constrain(param(request, pre + "bt").toInt(), 0, 2);
-        d.batChemistry = constrain(param(request, pre + "ch").toInt(), 0, 4);
-        d.peukertExponent = constrain(param(request, pre + "pk").toFloat(), 1.0f, 1.5f);
-        d.chargeEfficiency = constrain(param(request, pre + "ce").toInt(), 0, 100);
-        d.tempCoefficient = constrain(param(request, pre + "tc").toInt(), -100, 100);
+        // battery fields are only on the page for identified battery monitors -> otherwise keep stored values
+        if (request->hasParam(pre + "cap", true)) {
+            d.capacityAh = constrain(param(request, pre + "cap").toFloat(), 0.0f, 100000.0f);
+            d.stateOfHealth = constrain(param(request, pre + "soh").toInt(), 0, 100);
+            d.nominalVoltage = constrain(param(request, pre + "nv").toInt(), 0, 6);
+            d.batType = constrain(param(request, pre + "bt").toInt(), 0, 2);
+            d.batChemistry = constrain(param(request, pre + "ch").toInt(), 0, 4);
+            d.peukertExponent = constrain(param(request, pre + "pk").toFloat(), 1.0f, 1.5f);
+            d.chargeEfficiency = constrain(param(request, pre + "ce").toInt(), 0, 100);
+            d.tempCoefficient = constrain(param(request, pre + "tc").toInt(), -100, 100);
+        }
     }
 
     if (errors.length()) {
